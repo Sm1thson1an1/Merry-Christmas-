@@ -22,18 +22,38 @@
       margin: 0;
       height: 100%;
       overflow: hidden;
-      background: radial-gradient(circle at 50% 35%, #15223b 0%, #090e1c 62%, #04060d 100%);
+      background: #03050a;
       font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
       color: #fff5df;
       touch-action: none;
     }
+    #bgBackdrop {
+      position: fixed;
+      inset: -8%;
+      z-index: 0;
+      pointer-events: none;
+      background: radial-gradient(circle at 50% 35%, #15223b 0%, #090e1c 62%, #04060d 100%);
+      opacity: 0;
+      transform: scale(1.08);
+      transition: opacity 1.8s cubic-bezier(0.22, 1, 0.36, 1), transform 2.4s cubic-bezier(0.22, 1, 0.36, 1);
+      will-change: opacity, transform;
+    }
+    body.bg-ready #bgBackdrop {
+      opacity: 1;
+      transform: scale(1);
+    }
     #stage {
       position: fixed;
       inset: 0;
+      z-index: 1;
       width: 100vw;
       height: 100vh;
       cursor: grab;
-      transition: filter 0.2s ease;
+      opacity: 0;
+      transition: opacity 1.35s ease, filter 0.2s ease;
+    }
+    body.bg-ready #stage {
+      opacity: 1;
     }
     #stage:active { cursor: grabbing; }
     canvas {
@@ -62,6 +82,12 @@
     }
     body.ui-hidden #hud,
     body.ui-hidden #topInscription {
+      opacity: 0;
+      pointer-events: none;
+    }
+    body.intro-active #hud,
+    body.intro-active #topInscription,
+    body.intro-active #btnShowUi {
       opacity: 0;
       pointer-events: none;
     }
@@ -102,7 +128,7 @@
       flex-wrap: wrap;
       justify-content: center;
       pointer-events: auto;
-      max-width: 980px;
+      max-width: 1020px;
     }
     #btnShowUi {
       display: none;
@@ -133,6 +159,60 @@
       background: rgba(186, 40, 66, 0.85);
       border-color: #ffd6de;
       color: #fff;
+    }
+    #growOverlay {
+      position: fixed;
+      inset: 0;
+      z-index: 28;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: flex-end;
+      padding-bottom: clamp(28px, 7vh, 64px);
+      pointer-events: none;
+      opacity: 1;
+      transition: opacity 0.65s ease;
+    }
+    #growOverlay.done {
+      opacity: 0;
+      pointer-events: none;
+    }
+    .growBadge {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      justify-content: center;
+      background: rgba(9, 15, 29, 0.86);
+      border: 1px solid rgba(255, 218, 138, 0.52);
+      border-radius: 999px;
+      padding: 10px 16px;
+      box-shadow: 0 14px 40px rgba(0, 0, 0, 0.58);
+      pointer-events: auto;
+    }
+    .growLabel {
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.13em;
+      text-transform: uppercase;
+      color: #ffe7ad;
+    }
+    .growMeter {
+      width: 116px;
+      height: 6px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.14);
+      overflow: hidden;
+    }
+    .growFill {
+      width: 0%;
+      height: 100%;
+      background: linear-gradient(90deg, #2a9d8f, #ffd166, #ff4d6d);
+      transition: width 0.08s linear;
+    }
+    #btnSkipGrow, #btnVoiceIntro {
+      padding: 5px 10px;
+      font-size: 10px;
     }
     #letterModal {
       display: none;
@@ -210,7 +290,7 @@
     svg#cbFilters { position: fixed; width: 0; height: 0; pointer-events: none; }
   </style>
 </head>
-<body>
+<body class="intro-active">
   <svg id="cbFilters" aria-hidden="true">
     <defs>
       <filter id="cb-protanopia">
@@ -272,7 +352,17 @@
     </defs>
   </svg>
 
+  <div id="bgBackdrop" aria-hidden="true"></div>
   <div id="stage"></div>
+
+  <div id="growOverlay" aria-live="polite">
+    <div class="growBadge">
+      <span class="growLabel" id="growStatus">Weaving Vines</span>
+      <div class="growMeter"><div class="growFill" id="growFill"></div></div>
+      <button id="btnVoiceIntro" class="active">Voice: On</button>
+      <button id="btnSkipGrow">Skip</button>
+    </div>
+  </div>
 
   <button id="btnShowUi" class="active" aria-label="Show UI">UI: Off (Show)</button>
 
@@ -294,6 +384,8 @@
       <button id="btnSpin" class="active">Free Spin: On</button>
       <button id="btnReset">Reset Cam</button>
       <button id="btnUi">UI: On</button>
+      <button id="btnSpeak" class="active">Voice: On</button>
+      <button id="btnReplayGrow">Replay Build</button>
     </div>
   </div>
 
@@ -307,6 +399,7 @@
       <div class="modalActions">
         <span id="copyStatus"></span>
         <div class="modalActionsGroup">
+          <button id="btnSpeakLetter">Speak</button>
           <button id="btnCopyLetter">Copy</button>
           <button id="btnResetLetter">Reset</button>
           <button id="btnCloseLetter" class="active">Close</button>
@@ -325,7 +418,7 @@
     import asyncio
     import math
     import random
-    from js import document, window, navigator, localStorage, Object, Float32Array
+    from js import document, window, navigator, localStorage, Object, Float32Array, SpeechSynthesisUtterance
     from pyodide.ffi import create_proxy, to_js
 
     def js_obj(d):
@@ -333,6 +426,15 @@
 
     def js_arr(a):
         return to_js(a)
+
+    def ease_out_cubic(x):
+        return 1.0 - pow(1.0 - max(0.0, min(1.0, x)), 3.0)
+
+    def ease_out_back(x):
+        c1 = 1.70158
+        c3 = c1 + 1.0
+        t = max(0.0, min(1.0, x)) - 1.0
+        return 1.0 + c3 * (t ** 3) + c1 * (t ** 2)
 
     async def start():
         while not hasattr(window, "__THREE__") or window.__THREE__ is None:
@@ -372,19 +474,25 @@
         vision_idx = 0
 
         PALETTES = [
-            {"name": "Warm",    "lights": [0xffe49e, 0xffca57, 0xfff5d6, 0xffa940], "ornaments": [0xd92644, 0xe8b948, 0xf7f2e7, 0xa81832], "garland": 0xf2c864, "foliage": [0x11472e, 0x1a6643, 0x2a8c5c]},
-            {"name": "Classic", "lights": [0xff4d6d, 0xffd166, 0x4cc9f0, 0x64dfdf], "ornaments": [0xe63946, 0x2a9d8f, 0xf4a261, 0xf8f9fa], "garland": 0xffd166, "foliage": [0x0f4c36, 0x19704e, 0x329c6e]},
-            {"name": "Frost",   "lights": [0xc7e8ff, 0xffffff, 0x8ad0ff, 0xd4c2ff], "ornaments": [0x6da6ff, 0xeaf4ff, 0xb5a4ff, 0x4876d4], "garland": 0xd6e8ff, "foliage": [0x183d5e, 0x275d8a, 0x4b8ec2]},
+            {"name": "Warm",    "bg": "radial-gradient(circle at 50% 35%, #15223b 0%, #090e1c 62%, #04060d 100%)", "fog": 0x070c18, "lights": [0xffe49e, 0xffca57, 0xfff5d6, 0xffa940], "ornaments": [0xd92644, 0xe8b948, 0xf7f2e7, 0xa81832], "garland": 0xf2c864, "foliage": [0x11472e, 0x1a6643, 0x2a8c5c]},
+            {"name": "Classic", "bg": "radial-gradient(circle at 50% 35%, #1b2838 0%, #0b1220 62%, #04070e 100%)", "fog": 0x080f1c, "lights": [0xff4d6d, 0xffd166, 0x4cc9f0, 0x64dfdf], "ornaments": [0xe63946, 0x2a9d8f, 0xf4a261, 0xf8f9fa], "garland": 0xffd166, "foliage": [0x0f4c36, 0x19704e, 0x329c6e]},
+            {"name": "Frost",   "bg": "radial-gradient(circle at 50% 35%, #17304d 0%, #091628 62%, #040913 100%)", "fog": 0x061020, "lights": [0xc7e8ff, 0xffffff, 0x8ad0ff, 0xd4c2ff], "ornaments": [0x6da6ff, 0xeaf4ff, 0xb5a4ff, 0x4876d4], "garland": 0xd6e8ff, "foliage": [0x183d5e, 0x275d8a, 0x4b8ec2]},
         ]
         pal_idx = 0
         style_idx = 0
         star_shine_on = True
         ui_visible = True
+        voice_enabled = True
 
+        backdrop = document.getElementById("bgBackdrop")
         stage = document.getElementById("stage")
         top_inscription = document.getElementById("topInscription")
+        grow_overlay = document.getElementById("growOverlay")
+        grow_fill = document.getElementById("growFill")
+        grow_status = document.getElementById("growStatus")
+
         scene = THREE.Scene.new()
-        scene.fog = THREE.FogExp2.new(0x070c18, 0.028)
+        scene.fog = THREE.FogExp2.new(PALETTES[pal_idx]["fog"], 0.055)
 
         camera = THREE.PerspectiveCamera.new(42, window.innerWidth / window.innerHeight, 0.1, 120)
         renderer = THREE.WebGLRenderer.new(js_obj({
@@ -393,8 +501,63 @@
             "alpha": True,
         }))
         renderer.toneMapping = THREE.ACESFilmicToneMapping
-        renderer.toneMappingExposure = 1.15
+        renderer.toneMappingExposure = 0.22
         stage.appendChild(renderer.domElement)
+
+        def apply_backdrop_palette(smooth=True):
+            pal = PALETTES[pal_idx]
+            if not smooth:
+                backdrop.style.transition = "none"
+            backdrop.style.background = pal["bg"]
+            scene.fog.color.setHex(pal["fog"])
+            if not smooth:
+                void_ref = backdrop.offsetHeight
+                backdrop.style.transition = ""
+
+        def trigger_backdrop_fade_in():
+            document.body.classList.remove("bg-ready")
+            void_ref = backdrop.offsetHeight
+            window.requestAnimationFrame(create_proxy(lambda _: document.body.classList.add("bg-ready")))
+
+        def speak(text, interrupt=True):
+            if not voice_enabled:
+                return
+            try:
+                synth = window.speechSynthesis
+                if not synth:
+                    return
+                if interrupt:
+                    synth.cancel()
+                utt = SpeechSynthesisUtterance.new(text)
+                utt.rate = 0.98
+                utt.pitch = 1.04
+                utt.volume = 0.92
+                synth.speak(utt)
+            except Exception:
+                pass
+
+        def stop_speech():
+            try:
+                if window.speechSynthesis:
+                    window.speechSynthesis.cancel()
+            except Exception:
+                pass
+
+        def sync_voice_buttons():
+            for btn_id in ("btnSpeak", "btnVoiceIntro"):
+                btn = document.getElementById(btn_id)
+                if btn:
+                    btn.textContent = "Voice: " + ("On" if voice_enabled else "Off")
+                    btn.classList.toggle("active", voice_enabled)
+
+        def toggle_voice(_=None):
+            nonlocal voice_enabled
+            voice_enabled = not voice_enabled
+            sync_voice_buttons()
+            if not voice_enabled:
+                stop_speech()
+            else:
+                speak("Voice narration enabled.")
 
         def make_astigmatism_sprite_tex():
             size = 256
@@ -544,6 +707,17 @@
         tree_group = THREE.Group.new()
         scene.add(tree_group)
 
+        vine_group = THREE.Group.new()
+        scene.add(vine_group)
+        vine_meshes = []
+        bouquet_blooms = []
+        grow_active = True
+        grow_elapsed = 0.0
+        GROW_DURATION = 4.6
+        spoken_vines = False
+        spoken_bouquet = False
+        spoken_done = False
+
         light_sprites = []
         ornament_meshes = []
         garland_mesh = None
@@ -559,6 +733,146 @@
                 grp.remove(child)
                 if hasattr(child, "geometry") and child.geometry:
                     child.geometry.dispose()
+
+        def build_vines_and_bouquet_intro(pal):
+            clear_group(vine_group)
+            vine_meshes.clear()
+            bouquet_blooms.clear()
+
+            vine_mat = THREE.MeshStandardMaterial.new(js_obj({
+                "color": 0x2f7d57,
+                "roughness": 0.62,
+                "metalness": 0.08,
+            }))
+            leaf_mat = THREE.MeshStandardMaterial.new(js_obj({
+                "color": 0x43a06d,
+                "roughness": 0.55,
+            }))
+
+            vine_count = 4
+            for v in range(vine_count):
+                pts = []
+                steps = 44
+                base_ang = (v / vine_count) * math.tau
+                for i in range(steps + 1):
+                    u = i / steps
+                    y = -2.45 + u * 5.85
+                    rad = 2.05 * (1.0 - u * 0.86) + 0.06
+                    ang = base_ang + u * 2.55 * math.tau
+                    pts.append(THREE.Vector3.new(math.cos(ang) * rad, y, math.sin(ang) * rad))
+
+                curve = THREE.CatmullRomCurve3.new(js_arr(pts))
+                geo = THREE.TubeGeometry.new(curve, steps, 0.042, 7, False)
+                total_indices = geo.index.count
+                geo.setDrawRange(0, 0)
+                mesh = THREE.Mesh.new(geo, vine_mat)
+                vine_group.add(mesh)
+                vine_meshes.append({
+                    "mesh": mesh,
+                    "total_indices": total_indices,
+                    "start_u": v * 0.06,
+                    "end_u": min(1.0, 0.78 + v * 0.05),
+                })
+
+            petal_colors = [0xe63946, 0xffd166, 0xfff5e4, 0xf48c9d, 0xffb703]
+            petal_geo = THREE.ConeGeometry.new(0.11, 0.24, 6)
+            center_geo = THREE.SphereGeometry.new(0.065, 10, 8)
+            leaf_geo = THREE.BoxGeometry.new(0.16, 0.04, 0.09)
+
+            bloom_total = 36
+            for i in range(bloom_total):
+                u = (i + 0.5) / bloom_total
+                vine_idx = i % vine_count
+                base_ang = (vine_idx / vine_count) * math.tau
+                ang = base_ang + u * 2.55 * math.tau
+                y = -2.35 + u * 5.65
+                rad = 2.08 * (1.0 - u * 0.86) + 0.08
+
+                b_grp = THREE.Group.new()
+                p_mat = THREE.MeshStandardMaterial.new(js_obj({
+                    "color": petal_colors[i % len(petal_colors)],
+                    "emissive": petal_colors[i % len(petal_colors)],
+                    "emissiveIntensity": 0.22,
+                    "roughness": 0.35,
+                }))
+                c_mat = THREE.MeshStandardMaterial.new(js_obj({
+                    "color": 0xfff3b0,
+                    "emissive": 0xffb703,
+                    "emissiveIntensity": 0.35,
+                }))
+
+                for p in range(5):
+                    pa = (p / 5.0) * math.tau
+                    petal = THREE.Mesh.new(petal_geo, p_mat)
+                    petal.position.set(math.cos(pa) * 0.09, 0.04, math.sin(pa) * 0.09)
+                    petal.rotation.set(0.65, -pa, 0.0)
+                    b_grp.add(petal)
+
+                core = THREE.Mesh.new(center_geo, c_mat)
+                core.position.y = 0.08
+                b_grp.add(core)
+
+                leaf = THREE.Mesh.new(leaf_geo, leaf_mat)
+                leaf.position.set(0.12, -0.02, 0.0)
+                leaf.rotation.z = -0.35
+                b_grp.add(leaf)
+
+                b_grp.position.set(math.cos(ang) * rad, y, math.sin(ang) * rad)
+                b_grp.lookAt(math.cos(ang) * (rad + 2.0), y + 0.4, math.sin(ang) * (rad + 2.0))
+                b_grp.scale.set(0.001, 0.001, 0.001)
+                vine_group.add(b_grp)
+
+                bouquet_blooms.append({
+                    "grp": b_grp,
+                    "bloom_at": 0.14 + u * 0.68,
+                    "target_scale": random.uniform(0.75, 1.25) * (1.0 - u * 0.28),
+                })
+
+        def set_tree_growth_progress(progress):
+            for idx, child in enumerate(tree_group.children):
+                if child is tree_group.children[0]:
+                    child.visible = True
+                    continue
+                threshold = 0.18 + (idx / max(1, tree_group.children.length)) * 0.68
+                child.visible = progress >= threshold
+
+        def finish_grow_transition():
+            nonlocal grow_active, spoken_done
+            grow_active = False
+            document.body.classList.add("bg-ready")
+            renderer.toneMappingExposure = 1.15
+            scene.fog.density = 0.028
+            for child in tree_group.children:
+                child.visible = True
+            grow_overlay.classList.add("done")
+            document.body.classList.remove("intro-active")
+            clear_group(vine_group)
+            vine_meshes.clear()
+            bouquet_blooms.clear()
+            if not spoken_done:
+                spoken_done = True
+                speak("Merry Christmas from Brent Caire O. Ariola. Your tree is blooming.", interrupt=True)
+
+        def start_grow_transition(announce=True):
+            nonlocal grow_active, grow_elapsed, spoken_vines, spoken_bouquet, spoken_done
+            pal = PALETTES[pal_idx]
+            apply_backdrop_palette(smooth=True)
+            trigger_backdrop_fade_in()
+            renderer.toneMappingExposure = 0.22
+            scene.fog.density = 0.055
+            build_vines_and_bouquet_intro(pal)
+            grow_active = True
+            grow_elapsed = 0.0
+            spoken_vines = False
+            spoken_bouquet = False
+            spoken_done = False
+            grow_fill.style.width = "0%"
+            grow_status.textContent = "Weaving Vines"
+            grow_overlay.classList.remove("done")
+            document.body.classList.add("intro-active")
+            set_tree_growth_progress(0.0)
+            if announce:
+                speak("Weaving vines and growing your Christmas bouquet.", interrupt=True)
 
         def build_binary_tree_needles(count, pal):
             geo = THREE.PlaneGeometry.new(0.16, 0.16)
@@ -671,6 +985,7 @@
             t_cfg = TIERS[tier_idx]
             pal = PALETTES[pal_idx]
             segs = t_cfg["segs"]
+            apply_backdrop_palette(smooth=True)
 
             ground_geo = THREE.CylinderGeometry.new(12.5, 13.5, 0.4, segs)
             ground_mat = THREE.MeshStandardMaterial.new(js_obj({
@@ -881,6 +1196,7 @@
 
         apply_renderer_tier()
         build_scene()
+        start_grow_transition(announce=False)
 
         cam_state = {
             "yaw": 0.0,
@@ -1089,7 +1405,13 @@
             setattr(copy_status, "textContent", ""),
             modal.classList.add("open")
         )))
-        document.getElementById("btnCloseLetter").addEventListener("click", create_proxy(lambda _: modal.classList.remove("open")))
+        document.getElementById("btnCloseLetter").addEventListener("click", create_proxy(lambda _: (
+            stop_speech(),
+            modal.classList.remove("open")
+        )))
+        document.getElementById("btnSpeakLetter").addEventListener("click", create_proxy(lambda _: (
+            speak(letter_box.value, interrupt=True)
+        )))
         document.getElementById("btnCopyLetter").addEventListener("click", create_proxy(lambda _: asyncio.ensure_future(copy_letter())))
         document.getElementById("btnResetLetter").addEventListener("click", create_proxy(lambda _: (
             setattr(letter_box, "value", DEFAULT_LETTER),
@@ -1108,10 +1430,14 @@
         document.getElementById("btnReset").addEventListener("click", create_proxy(reset_cam))
         document.getElementById("btnUi").addEventListener("click", create_proxy(toggle_ui))
         document.getElementById("btnShowUi").addEventListener("click", create_proxy(toggle_ui))
+        document.getElementById("btnSpeak").addEventListener("click", create_proxy(toggle_voice))
+        document.getElementById("btnVoiceIntro").addEventListener("click", create_proxy(toggle_voice))
+        document.getElementById("btnSkipGrow").addEventListener("click", create_proxy(lambda _: finish_grow_transition()))
+        document.getElementById("btnReplayGrow").addEventListener("click", create_proxy(lambda _: start_grow_transition(announce=True)))
 
         last_ts = 0
         def animate(ts):
-            nonlocal last_ts
+            nonlocal last_ts, grow_elapsed, spoken_vines, spoken_bouquet
             if last_ts == 0:
                 last_ts = ts
             dt = min(0.05, (ts - last_ts) / 1000.0)
@@ -1149,7 +1475,7 @@
                 cam_state["target_pitch"] = max(-1.45, cam_state["target_pitch"] - 1.2 * dt)
 
             if cam_state["free_spin"] and len(pointers) == 0:
-                cam_state["target_yaw"] += 0.34 * dt
+                cam_state["target_yaw"] += (0.16 if grow_active else 0.34) * dt
 
             cam_state["yaw"] += (cam_state["target_yaw"] - cam_state["yaw"]) * 0.14
             cam_state["pitch"] += (cam_state["target_pitch"] - cam_state["pitch"]) * 0.14
@@ -1158,6 +1484,48 @@
             cam_state["pan_y"] += (cam_state["target_pan_y"] - cam_state["pan_y"]) * 0.14
             cam_state["pan_z"] += (cam_state["target_pan_z"] - cam_state["pan_z"]) * 0.14
             sync_camera()
+
+            if grow_active:
+                grow_elapsed += dt
+                progress = min(1.0, grow_elapsed / GROW_DURATION)
+                grow_fill.style.width = f"{progress * 100:.0f}%"
+                set_tree_growth_progress(progress)
+
+                bg_ease = ease_out_cubic(min(1.0, progress / 0.65))
+                renderer.toneMappingExposure = 0.22 + (1.15 - 0.22) * bg_ease
+                scene.fog.density = 0.055 + (0.028 - 0.055) * bg_ease
+
+                if progress < 0.42:
+                    grow_status.textContent = "Weaving Vines"
+                    if not spoken_vines:
+                        spoken_vines = True
+                        speak("Climbing vines are weaving up the clearing.", interrupt=False)
+                elif progress < 0.85:
+                    grow_status.textContent = "Blooming Bouquet"
+                    if not spoken_bouquet:
+                        spoken_bouquet = True
+                        speak("The bouquet blossoms are opening along the branches.", interrupt=False)
+                else:
+                    grow_status.textContent = "Lighting Star"
+
+                for v in vine_meshes:
+                    span = max(0.01, v["end_u"] - v["start_u"])
+                    local_u = max(0.0, min(1.0, (progress - v["start_u"]) / span))
+                    eased_u = ease_out_cubic(local_u)
+                    draw_count = int(v["total_indices"] * eased_u)
+                    draw_count -= draw_count % 3
+                    v["mesh"].geometry.setDrawRange(0, max(0, draw_count))
+
+                for b in bouquet_blooms:
+                    local_b = (progress - b["bloom_at"]) / 0.22
+                    if local_b <= 0.0:
+                        b["grp"].scale.set(0.001, 0.001, 0.001)
+                    else:
+                        s = b["target_scale"] * ease_out_back(min(1.0, local_b))
+                        b["grp"].scale.set(s, s, s)
+
+                if progress >= 1.0:
+                    finish_grow_transition()
 
             a_mode = ASTIG_MODES[astig_idx]
             a_scale = a_mode["scale"]
